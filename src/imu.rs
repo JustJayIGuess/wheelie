@@ -1,4 +1,4 @@
-use defmt::{info, unwrap};
+use defmt::unwrap;
 use embassy_stm32::{
     Peri,
     gpio::{Flex, Pin, Pull, Speed},
@@ -12,6 +12,10 @@ use lsm6dsv::{AccelMode, DataRate, GyroFullScale, GyroMode, I2cInterface, asynch
 
 use crate::Irqs;
 
+pub static IMU: Watch<CriticalSectionRawMutex, ImuData, 5> = Watch::new();
+
+const SMOOTHING_ALPHA: f32 = 0.2;
+
 #[derive(Debug, Clone, Copy)]
 pub struct ImuData {
     // In gs
@@ -24,7 +28,36 @@ pub struct ImuData {
     pub timestamp: u32,
 }
 
-pub static IMU: Watch<CriticalSectionRawMutex, ImuData, 4> = Watch::new();
+pub trait Smoothing: Sized {
+    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self;
+}
+
+impl Smoothing for f32 {
+    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self {
+        alpha * new + (1.0 - alpha) * old
+    }
+}
+
+impl Smoothing for [f32; 3] {
+    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self {
+        [
+            f32::smooth_with_alpha(new[0], old[0], alpha),
+            f32::smooth_with_alpha(new[1], old[0], alpha),
+            f32::smooth_with_alpha(new[2], old[0], alpha),
+        ]
+    }
+}
+
+impl Smoothing for ImuData {
+    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self {
+        Self {
+            acc: <[f32; 3]>::smooth_with_alpha(new.acc, old.acc, alpha),
+            gyro: <[f32; 3]>::smooth_with_alpha(new.gyro, old.gyro, alpha),
+            temp: f32::smooth_with_alpha(new.temp, old.temp, alpha),
+            timestamp: new.timestamp,
+        }
+    }
+}
 
 pub async fn setup_imu(
     peri: Peri<'static, I2C1>,
@@ -36,10 +69,8 @@ pub async fn setup_imu(
     recover_i2c_bus(scl.reborrow(), sda.reborrow()).await;
 
     let imu_i2c = I2c::new(peri, scl, sda, tx, rx, Irqs, Default::default());
-    info!("got i2c");
     let mut imu = Lsm6dsv::new(imu_i2c);
     unwrap!(imu.reset(&mut Delay).await.ok());
-    info!("Reset IMU");
     unwrap!(
         imu.set_accel_full_scale(lsm6dsv::AccelFullScale::G4)
             .await
@@ -95,6 +126,7 @@ pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
 pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>>) {
     let mut ticker = Ticker::every(Duration::from_hz(100));
     let sender = IMU.sender();
+    let mut receiver = unwrap!(IMU.receiver());
     loop {
         ticker.next().await;
         if imu.status().await.map_or(false, |s| s.xlda()) {
@@ -115,12 +147,15 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
                 continue;
             };
 
-            sender.send(ImuData {
+            let new = ImuData {
                 acc,
                 gyro,
                 temp,
                 timestamp,
-            });
+            };
+            let old = receiver.try_get().unwrap_or(new);
+
+            sender.send(ImuData::smooth_with_alpha(new, old, SMOOTHING_ALPHA));
         }
     }
 }
