@@ -4,7 +4,7 @@
 pub mod imu;
 pub mod led_strip;
 pub mod state;
-pub mod user_keys;
+pub mod buttons;
 pub mod vbat;
 
 use defmt::unwrap;
@@ -88,8 +88,8 @@ async fn main(spawner: Spawner) {
     // User keys
     let usr_1 = ExtiInput::new(p.PB0, p.EXTI0, Pull::Up, Irqs);
     let usr_2 = ExtiInput::new(p.PB1, p.EXTI1, Pull::Up, Irqs);
-    spawner.spawn(unwrap!(user_keys::usr_1_task(usr_1)));
-    spawner.spawn(unwrap!(user_keys::usr_2_task(usr_2)));
+    spawner.spawn(unwrap!(buttons::usr_1_task(usr_1)));
+    spawner.spawn(unwrap!(buttons::usr_2_task(usr_2)));
 
     // LED Strip
     let spi = led_strip::setup_spi(p.SPI1, p.PA7, p.DMA2_CH3);
