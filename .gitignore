@@ -1,0 +1,4 @@
+/target
+*.ipynb
+.vscode
+.venv

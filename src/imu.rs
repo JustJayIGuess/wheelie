@@ -1,0 +1,126 @@
+use defmt::{info, unwrap};
+use embassy_stm32::{
+    Peri,
+    gpio::{Flex, Pin, Pull, Speed},
+    i2c::{I2c, Master},
+    mode::Async,
+    peripherals::{DMA1_CH0, DMA1_CH1, I2C1, PB6, PB7},
+};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
+use embassy_time::{Delay, Duration, Ticker, Timer};
+use lsm6dsv::{AccelMode, DataRate, GyroFullScale, GyroMode, I2cInterface, asynch::Lsm6dsv};
+
+use crate::Irqs;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ImuData {
+    // In gs
+    pub acc: [f32; 3],
+    // In rad/s
+    pub gyro: [f32; 3],
+    // In C
+    pub temp: f32,
+    // in ticks
+    pub timestamp: u32,
+}
+
+pub static IMU: Watch<CriticalSectionRawMutex, ImuData, 4> = Watch::new();
+
+pub async fn setup_imu(
+    peri: Peri<'static, I2C1>,
+    mut scl: Peri<'static, PB6>,
+    mut sda: Peri<'static, PB7>,
+    tx: Peri<'static, DMA1_CH1>,
+    rx: Peri<'static, DMA1_CH0>,
+) -> Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>> {
+    recover_i2c_bus(scl.reborrow(), sda.reborrow()).await;
+
+    let imu_i2c = I2c::new(peri, scl, sda, tx, rx, Irqs, Default::default());
+    info!("got i2c");
+    let mut imu = Lsm6dsv::new(imu_i2c);
+    unwrap!(imu.reset(&mut Delay).await.ok());
+    info!("Reset IMU");
+    unwrap!(
+        imu.set_accel_full_scale(lsm6dsv::AccelFullScale::G4)
+            .await
+            .ok()
+    );
+    unwrap!(imu.set_gyro_full_scale(GyroFullScale::Dps500).await.ok());
+    unwrap!(
+        imu.set_accel_mode(DataRate::Hz120, AccelMode::HighPerformance)
+            .await
+            .ok()
+    );
+    unwrap!(
+        imu.set_gyro_mode(DataRate::Hz120, GyroMode::HighPerformance)
+            .await
+            .ok()
+    );
+    imu
+}
+
+pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
+    let mut scl = Flex::new(scl);
+    let mut sda = Flex::new(sda);
+
+    // Release both lines high (open-drain) and enable pull-ups in case external ones are weak
+    scl.set_high();
+    sda.set_high();
+    scl.set_as_input_output_pull(Speed::Low, Pull::Up);
+    sda.set_as_input_output_pull(Speed::Low, Pull::Up);
+
+    Timer::after(Duration::from_micros(10)).await;
+
+    // Pulse SCL up to 9 times if SDA is held low by a peripheral
+    for _ in 0..9 {
+        if sda.is_high() {
+            break;
+        }
+        scl.set_low();
+        Timer::after(Duration::from_micros(10)).await;
+        scl.set_high();
+        Timer::after(Duration::from_micros(10)).await;
+    }
+
+    // Generate a STOP condition: SDA low -> SCL high -> SDA high
+    sda.set_low();
+    Timer::after(Duration::from_micros(10)).await;
+    scl.set_high();
+    Timer::after(Duration::from_micros(10)).await;
+    sda.set_high();
+    Timer::after(Duration::from_micros(10)).await;
+}
+
+#[embassy_executor::task]
+pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>>) {
+    let mut ticker = Ticker::every(Duration::from_hz(100));
+    let sender = IMU.sender();
+    loop {
+        ticker.next().await;
+        if imu.status().await.map_or(false, |s| s.xlda()) {
+            let Ok(acc) = imu.read_acceleration().await.map(|a| a.g()) else {
+                continue;
+            };
+            let Ok(gyro) = imu
+                .read_angular_rate()
+                .await
+                .map(|a| a.radians_per_second())
+            else {
+                continue;
+            };
+            let Ok(temp) = imu.read_temperature().await.map(|t| t.celsius()) else {
+                continue;
+            };
+            let Ok(timestamp) = imu.read_timestamp().await.map(|t| t.raw) else {
+                continue;
+            };
+
+            sender.send(ImuData {
+                acc,
+                gyro,
+                temp,
+                timestamp,
+            });
+        }
+    }
+}
