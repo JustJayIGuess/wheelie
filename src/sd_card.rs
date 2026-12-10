@@ -12,8 +12,8 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channe
 use static_cell::StaticCell;
 
 use crate::{
-    Irqs,
     imu::{DataSample, ImuData},
+    irqs::Irqs,
 };
 
 pub static SD_CHANNEL: Channel<CriticalSectionRawMutex, ImuData, 64> = Channel::new();

@@ -10,7 +10,7 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
 use embassy_time::{Delay, Duration, Ticker, Timer};
 use lsm6dsv::{AccelMode, DataRate, GyroFullScale, GyroMode, I2cInterface, asynch::Lsm6dsv};
 
-use crate::{Irqs, sd_card::SD_CHANNEL};
+use crate::{irqs::Irqs, sd_card::SD_CHANNEL};
 
 pub static IMU: Watch<CriticalSectionRawMutex, ImuData, 5> = Watch::new();
 

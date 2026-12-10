@@ -13,8 +13,8 @@ use embedded_hal_async::spi::{ErrorType, SpiBus};
 use smart_leds::{RGB8, SmartLedsWriteAsync, brightness};
 
 use crate::{
-    Irqs,
     imu::IMU,
+    irqs::Irqs,
     led_strip,
     state::{self, STATE},
     vbat::VBAT,
