@@ -1,4 +1,4 @@
-use defmt::info;
+use defmt::{info, warn};
 use embassy_stm32::{
     Peri,
     adc::{self, Adc, SampleTime, Temperature, VrefInt},
@@ -7,6 +7,8 @@ use embassy_stm32::{
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
 use embassy_time::{Duration, Ticker, Timer};
 
+use crate::led_strip::{STRIP_STATE, StripState};
+
 pub static VBAT: Watch<CriticalSectionRawMutex, f32, 4> = Watch::new();
 pub static STM32_TEMP: Watch<CriticalSectionRawMutex, f32, 4> = Watch::new();
 
@@ -14,6 +16,7 @@ const VREFINT_CAL: *const u16 = 0x1FFF_7A2A as *const u16;
 const TS_CAL1: *const u16 = 0x1FFF_7A2C as *const u16; // 30 °C
 const TS_CAL2: *const u16 = 0x1FFF_7A2E as *const u16; // 110 °C
 const SAMPLES: usize = 16;
+const MIN_VOLTAGE: f32 = 3.3;
 
 #[embassy_executor::task]
 pub async fn monitor_task(
@@ -22,7 +25,7 @@ pub async fn monitor_task(
     mut temp_ch: Temperature,
     mut vref_ch: VrefInt,
 ) {
-    let mut ticker = Ticker::every(Duration::from_secs(5));
+    let mut ticker = Ticker::every(Duration::from_secs(1));
     let vbat_sender = VBAT.sender();
     let temp_sender = STM32_TEMP.sender();
 
@@ -57,7 +60,14 @@ pub async fn monitor_task(
 
         vbat_sender.send(vbat);
         temp_sender.send(temp);
-        info!("Vbat: {} V, temp: {} C", vbat, temp);
+        info!("Vbat: {} V, temp: {} C", &vbat, &temp);
+
+        // Turn off the strip if battery is low.
+        if vbat < MIN_VOLTAGE {
+            STRIP_STATE.sender().send(StripState::Overcurrent);
+            warn!("Turning off LED strip as Vbat dropped below {}.", &MIN_VOLTAGE);
+        }
+
         ticker.next().await;
     }
 }

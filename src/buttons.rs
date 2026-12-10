@@ -1,7 +1,7 @@
 use crate::{
     imu::{DataSample, ImuData},
+    led_strip::{STRIP_STATE, StripState},
     sd_card::{self, SD_CHANNEL, SD_SOURCE, SDSource},
-    led_strip::{STRIP_STATE, State},
 };
 
 use defmt::{info, unwrap};
@@ -36,8 +36,11 @@ pub async fn usr_1_task(pin: ExtiInput<'static, Async>) {
         debounced.wait_for_press().await;
         let state = unwrap!(STRIP_STATE.try_get());
         STRIP_STATE.sender().send(match state {
-            State::Normal => State::ShowBattery,
-            State::ShowBattery => State::Normal,
+            StripState::Wheel => StripState::ShowBattery,
+            StripState::ShowBattery => StripState::White,
+            StripState::White => StripState::Off,
+            StripState::Off => StripState::Wheel,
+            StripState::Overcurrent => StripState::Overcurrent,
         });
     }
 }

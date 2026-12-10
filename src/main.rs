@@ -65,12 +65,12 @@ async fn main(spawner: Spawner) {
     }
 
     // LED Strip
-    let spi = led_strip::setup_spi(p.SPI1, p.PA7, p.DMA2_CH3);
+    let spi = led_strip::setup_strip(p.SPI1, p.PA7, p.DMA2_CH3);
     spawner.spawn(unwrap!(led_strip::led_strip_task(spi)));
 
     // Indicator LED
     let mut status_led = Output::new(p.PB13, Level::High, Speed::Low);
-    let mut ticker = Ticker::every(Duration::from_secs(1));
+    let mut ticker = Ticker::every(Duration::from_millis(500));
     loop {
         status_led.toggle();
         ticker.next().await;
