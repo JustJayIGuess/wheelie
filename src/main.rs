@@ -7,7 +7,6 @@ pub mod irqs;
 pub mod led_strip;
 pub mod monitor;
 pub mod sd_card;
-pub mod state;
 
 use defmt::{unwrap, warn};
 use embassy_executor::Spawner;

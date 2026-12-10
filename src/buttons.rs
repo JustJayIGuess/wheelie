@@ -1,7 +1,7 @@
 use crate::{
     imu::{DataSample, ImuData},
     sd_card::{self, SD_CHANNEL, SD_SOURCE, SDSource},
-    state::{STATE, State},
+    led_strip::{STRIP_STATE, State},
 };
 
 use defmt::{info, unwrap};
@@ -34,8 +34,8 @@ pub async fn usr_1_task(pin: ExtiInput<'static, Async>) {
     let mut debounced = DebouncedButton::new(pin, Duration::from_millis(20));
     loop {
         debounced.wait_for_press().await;
-        let state = unwrap!(STATE.try_get());
-        STATE.sender().send(match state {
+        let state = unwrap!(STRIP_STATE.try_get());
+        STRIP_STATE.sender().send(match state {
             State::Normal => State::ShowBattery,
             State::ShowBattery => State::Normal,
         });

@@ -8,6 +8,7 @@ use embassy_stm32::{
     spi::{self, Spi, mode::Master},
     time::Hertz,
 };
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
 use embassy_time::{Duration, Ticker};
 use embedded_hal_async::spi::{ErrorType, SpiBus};
 use smart_leds::{RGB8, SmartLedsWriteAsync, brightness};
@@ -16,7 +17,6 @@ use crate::{
     imu::IMU,
     irqs::Irqs,
     led_strip,
-    state::{self, STATE},
     monitor::VBAT,
 };
 
@@ -27,6 +27,16 @@ const PATTERNS: [u8; 4] = [0b1000_1000, 0b1000_1110, 0b1110_1000, 0b1110_1110];
 const CHANNEL_MAX_CURRENT: f32 = 0.02;
 const CURRENT_LIMIT: f32 = 0.8;
 const NUM_LEDS: usize = 36;
+
+
+pub static STRIP_STATE: Watch<CriticalSectionRawMutex, State, 8> = Watch::new_with(State::Normal);
+
+#[derive(Debug, Clone, Copy)]
+pub enum State {
+    Normal,
+    ShowBattery,
+}
+
 
 pub fn setup_spi(
     peri: Peri<'static, SPI1>,
@@ -46,17 +56,17 @@ pub async fn led_strip_task(spi: Spi<'static, Async, Master>) {
     let mut ticker = Ticker::every(Duration::from_hz(60));
     let mut imu = unwrap!(IMU.receiver());
     let mut vbat = unwrap!(VBAT.receiver());
-    let mut state = unwrap!(STATE.receiver()); // starts with default
+    let mut state = unwrap!(STRIP_STATE.receiver()); // starts with default
     imu.get().await;
     loop {
         match state.get().await {
-            state::State::Normal => {
+            State::Normal => {
                 let t = imu.get().await.acc[0] * 256f32;
                 for (i, d) in data.iter_mut().enumerate() {
                     *d = led_strip::wheel(((t + i as f32 * 10f32) as u8) & 255u8);
                 }
             }
-            state::State::ShowBattery => {
+            State::ShowBattery => {
                 let voltage_percent = (vbat.get().await - 3.3) / (4.8 - 3.3);
                 let num_leds = (NUM_LEDS as f32 * voltage_percent) as usize;
                 for (i, d) in data.iter_mut().enumerate() {
