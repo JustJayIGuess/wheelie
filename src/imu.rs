@@ -7,7 +7,7 @@ use embassy_stm32::{
     peripherals::{DMA1_CH0, DMA1_CH1, I2C1, PB6, PB7},
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
-use embassy_time::{Delay, Duration, Ticker, Timer};
+use embassy_time::{Delay, Duration, Instant, Ticker, Timer};
 use lsm6dsv::{AccelMode, DataRate, GyroFullScale, GyroMode, I2cInterface, asynch::Lsm6dsv};
 
 use crate::{irqs::Irqs, sd_card::SD_CHANNEL};
@@ -148,6 +148,7 @@ pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
 pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>>) {
     let mut ticker = Ticker::every(Duration::from_hz(100));
     let imu_sender = IMU.sender();
+    let sd_channel = SD_CHANNEL.sender();
     let mut imu_receiver = unwrap!(IMU.receiver());
 
     loop {
@@ -166,9 +167,7 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
             let Ok(temp) = imu.read_temperature().await.map(|t| t.celsius()) else {
                 continue;
             };
-            let Ok(timestamp) = imu.read_timestamp().await.map(|t| t.raw) else {
-                continue;
-            };
+            let timestamp = Instant::now().as_millis() as u32;
 
             let new = ImuData {
                 acc,
@@ -179,19 +178,20 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
             let old = imu_receiver.try_get().unwrap_or(new);
 
             imu_sender.send(ImuData::smooth_with_alpha(new, old, SMOOTHING_ALPHA));
+            sd_channel.send(new).await;
         }
     }
 }
 
-#[embassy_executor::task]
-pub async fn recording_task() {
-    let mut imu_receiver = unwrap!(IMU.receiver());
-    let sd_channel = SD_CHANNEL.sender();
-    let mut ticker = Ticker::every(Duration::from_hz(60));
-    loop {
-        if let Some(data) = imu_receiver.try_get() {
-            sd_channel.send(data).await;
-        }
-        ticker.next().await;
-    }
-}
+// #[embassy_executor::task]
+// pub async fn recording_task() {
+//     let mut imu_receiver = unwrap!(IMU.receiver());
+//     let sd_channel = SD_CHANNEL.sender();
+//     let mut ticker = Ticker::every(Duration::from_hz(60));
+//     loop {
+//         if let Some(data) = imu_receiver.try_get() {
+//             sd_channel.send(data).await;
+//         }
+//         ticker.next().await;
+//     }
+// }

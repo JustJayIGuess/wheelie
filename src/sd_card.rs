@@ -78,3 +78,12 @@ pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
         }
     }
 }
+
+/// Just consume channel values as there is no SD card.
+#[embassy_executor::task]
+pub async fn sd_dummy_task() {
+    let sd_channel = SD_CHANNEL.receiver();
+    loop {
+        let _ = sd_channel.receive().await;
+    }
+}

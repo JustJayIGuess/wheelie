@@ -51,9 +51,9 @@ async fn main(spawner: Spawner) {
     .await
     {
         spawner.spawn(unwrap!(sd_card::sd_task(sd)));
-        spawner.spawn(unwrap!(imu::recording_task()));
     } else {
         warn!("Unable to connect to SD Card.");
+        spawner.spawn(unwrap!(sd_card::sd_dummy_task()));
     }
 
     // LED Strip
