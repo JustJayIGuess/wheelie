@@ -1,10 +1,10 @@
-use defmt::{unwrap, warn};
+use defmt::warn;
 use embassy_stm32::{
     Peri,
     peripherals::{DMA2_CH6, PA6, PA8, PA9, PB4, PB5, PB15, SDIO},
     sdmmc::{
         Sdmmc,
-        sd::{self, Card, CmdBlock, DataBlock, StorageDevice},
+        sd::{self, Addressable, Card, CmdBlock, DataBlock, StorageDevice},
     },
     time::Hertz,
 };
@@ -18,6 +18,7 @@ use crate::{
 
 pub static SD_CHANNEL: Channel<CriticalSectionRawMutex, ImuData, 64> = Channel::new();
 
+const SD_BLOCK_SIZE: u32 = 512;
 static SDMMC: StaticCell<Sdmmc> = StaticCell::new();
 static CMD_BLOCK: StaticCell<CmdBlock> = StaticCell::new();
 
@@ -30,7 +31,7 @@ pub async fn setup_sd(
     d1: Peri<'static, PA8>,
     d2: Peri<'static, PA9>,
     d3: Peri<'static, PB5>,
-) -> StorageDevice<'static, 'static, Card> {
+) -> Option<StorageDevice<'static, 'static, Card>> {
     let sdmmc = SDMMC.init_with(|| {
         Sdmmc::new_4bit(
             sdmmc,
@@ -46,7 +47,9 @@ pub async fn setup_sd(
         )
     });
     let cmd_block = CMD_BLOCK.init_with(CmdBlock::new);
-    unwrap!(sd::StorageDevice::new_sd_card(sdmmc, cmd_block, Hertz(34_133_333 / 2)).await)
+    sd::StorageDevice::new_sd_card(sdmmc, cmd_block, Hertz(34_133_333 / 2))
+        .await
+        .ok()
 }
 
 #[embassy_executor::task]
@@ -67,6 +70,11 @@ pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
             warn!("Failed to write SD block {}: {}", block_idx, e);
         } else {
             block_idx += 1;
+        }
+
+        if (block_idx * SD_BLOCK_SIZE) as u64 > sd.card().size() {
+            warn!("SD Card OOM.");
+            return;
         }
     }
 }

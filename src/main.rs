@@ -8,7 +8,7 @@ pub mod sd_card;
 pub mod state;
 pub mod vbat;
 
-use defmt::unwrap;
+use defmt::{unwrap, warn};
 use embassy_executor::Spawner;
 use embassy_stm32::adc::Adc;
 use embassy_stm32::exti::{self, ExtiInput};
@@ -85,7 +85,6 @@ async fn main(spawner: Spawner) {
     // IMU
     let imu = imu::setup_imu(p.I2C1, p.PB6, p.PB7, p.DMA1_CH1, p.DMA1_CH0).await;
     spawner.spawn(unwrap!(imu::imu_task(imu)));
-    spawner.spawn(unwrap!(imu::recording_task()));
 
     // Battery Monitor
     let adc = Adc::new(p.ADC1);
@@ -98,11 +97,17 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(buttons::usr_2_task(usr_2)));
 
     // SDIO
-    let sd = sd_card::setup_sd(
+    if let Some(sd) = sd_card::setup_sd(
         p.SDIO, p.DMA2_CH6, p.PB15, p.PA6, p.PB4, p.PA8, p.PA9, p.PB5,
     )
-    .await;
-    spawner.spawn(unwrap!(sd_card::sd_task(sd)));
+    .await
+    {
+        spawner.spawn(unwrap!(sd_card::sd_task(sd)));
+        spawner.spawn(unwrap!(imu::recording_task()));
+    }
+    else {
+        warn!("Unable to connect to SD Card...");
+    }
 
     // LED Strip
     let spi = led_strip::setup_spi(p.SPI1, p.PA7, p.DMA2_CH3);
