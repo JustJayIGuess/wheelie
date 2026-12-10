@@ -17,7 +17,7 @@ use crate::{
     irqs::Irqs,
     led_strip,
     state::{self, STATE},
-    vbat::VBAT,
+    monitor::VBAT,
 };
 
 // use embedded_hal_async::spi::{ErrorType, SpiBus};

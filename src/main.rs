@@ -5,9 +5,9 @@ pub mod buttons;
 pub mod imu;
 pub mod irqs;
 pub mod led_strip;
+pub mod monitor;
 pub mod sd_card;
 pub mod state;
-pub mod vbat;
 
 use defmt::{unwrap, warn};
 use embassy_executor::Spawner;
@@ -34,9 +34,17 @@ async fn main(spawner: Spawner) {
     let imu = imu::setup_imu(p.I2C1, p.PB6, p.PB7, p.DMA1_CH1, p.DMA1_CH0).await;
     spawner.spawn(unwrap!(imu::imu_task(imu)));
 
-    // Battery Monitor
+    // Battery/Temp Monitor
     let adc = Adc::new(p.ADC1);
-    spawner.spawn(unwrap!(vbat::vbat_task(adc, p.PA2)));
+    let vbat_channel = p.PA2;
+    let temp_channel = adc.enable_temperature();
+    let vref_channel = adc.enable_vrefint();
+    spawner.spawn(unwrap!(monitor::monitor_task(
+        adc,
+        vbat_channel,
+        temp_channel,
+        vref_channel
+    )));
 
     // User keys
     let usr_1 = ExtiInput::new(p.PB0, p.EXTI0, Pull::Up, irqs::Irqs);

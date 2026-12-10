@@ -1,0 +1,63 @@
+use defmt::info;
+use embassy_stm32::{
+    Peri,
+    adc::{self, Adc, SampleTime, Temperature, VrefInt},
+    peripherals::{ADC1, PA2},
+};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
+use embassy_time::{Duration, Ticker, Timer};
+
+pub static VBAT: Watch<CriticalSectionRawMutex, f32, 4> = Watch::new();
+pub static STM32_TEMP: Watch<CriticalSectionRawMutex, f32, 4> = Watch::new();
+
+const VREFINT_CAL: *const u16 = 0x1FFF_7A2A as *const u16;
+const TS_CAL1: *const u16 = 0x1FFF_7A2C as *const u16; // 30 °C
+const TS_CAL2: *const u16 = 0x1FFF_7A2E as *const u16; // 110 °C
+const SAMPLES: usize = 16;
+
+#[embassy_executor::task]
+pub async fn monitor_task(
+    mut adc: Adc<'static, ADC1>,
+    mut vbat_ch: Peri<'static, PA2>,
+    mut temp_ch: Temperature,
+    mut vref_ch: VrefInt,
+) {
+    let mut ticker = Ticker::every(Duration::from_secs(5));
+    let vbat_sender = VBAT.sender();
+    let temp_sender = STM32_TEMP.sender();
+
+    let (vref_cal, ts_cal1, ts_cal2) = unsafe {
+        (
+            VREFINT_CAL.read_volatile() as f32,
+            TS_CAL1.read_volatile() as f32,
+            TS_CAL2.read_volatile() as f32,
+        )
+    };
+
+    // Ensure temp sensor has started up
+    Timer::after_micros(10).await;
+
+    loop {
+        // Collect samples
+        let (mut vref_sum, mut temp_sum, mut vbat_sum) = (0u32, 0u32, 0u32);
+        for _ in 0..SAMPLES {
+            vref_sum += Adc::blocking_read(&mut adc, &mut vref_ch, SampleTime::CYCLES480) as u32;
+            temp_sum += Adc::blocking_read(&mut adc, &mut temp_ch, SampleTime::CYCLES480) as u32;
+            vbat_sum += Adc::blocking_read(&mut adc, &mut vbat_ch, SampleTime::CYCLES480) as u32;
+        }
+        let vref_raw = vref_sum as f32 / SAMPLES as f32;
+        let temp_raw = temp_sum as f32 / SAMPLES as f32;
+        let vbat_raw = vbat_sum as f32 / SAMPLES as f32;
+
+        // Compensate for vref
+        let vdda = vref_cal / vref_raw * adc::VREF_CALIB_MV as f32 / 1000.0;
+        let vbat = vbat_raw * vdda / 4095.0 * 2.0;
+        let temp_3v3 = temp_raw * vref_cal / vref_raw;
+        let temp = 30.0 + (temp_3v3 - ts_cal1) * 80.0 / (ts_cal2 - ts_cal1);
+
+        vbat_sender.send(vbat);
+        temp_sender.send(temp);
+        info!("Vbat: {} V, temp: {} C", vbat, temp);
+        ticker.next().await;
+    }
+}
