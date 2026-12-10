@@ -10,29 +10,56 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
 use embassy_time::{Delay, Duration, Instant, Ticker, Timer};
 use lsm6dsv::{AccelMode, DataRate, GyroFullScale, GyroMode, I2cInterface, asynch::Lsm6dsv};
 
-use crate::{irqs::Irqs, sd_card::SD_CHANNEL};
+use crate::{
+    irqs::Irqs,
+    sd_card::{SD_CHANNEL, SD_SOURCE},
+};
 
 pub static IMU: Watch<CriticalSectionRawMutex, ImuData, 5> = Watch::new();
 
 const SMOOTHING_ALPHA: f32 = 0.2;
 
-/// N is the number of u32's that this data serialises to.
+/// Where `N` is the number of `u32`s that this data serialises to.
 pub trait DataSample<const N: usize> {
-    const SERIALISED_BYTES: usize = N;
+    /// Number of `u32`s that this data serialises to.
+    const SERIALISED_U32S: usize = N;
 
+    /// Serialise the data sample into `N` `u32`s.
     fn serialise(&self) -> [u32; N];
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ImuData {
-    // In gs
+    /// Acceleration, in `g`s
     pub acc: [f32; 3],
-    // In rad/s
+    /// Angular velocity, in rad/s
     pub gyro: [f32; 3],
-    // In C
+    /// IMU temp, in degrees C
     pub temp: f32,
-    // in ticks
+    /// Milliseconds since startup
     pub timestamp: u32,
+}
+
+impl ImuData {
+    /// Dummy data point indicating start of recording.
+    pub fn start() -> Self {
+        Self {
+            acc: [0f32; 3],
+            gyro: [0f32; 3],
+            temp: 0f32,
+            timestamp: u32::MAX - 1,
+        }
+    }
+
+    /// Dummy data point indicating end of recording.
+    pub fn end() -> Self {
+        Self {
+            acc: [0f32; 3],
+            gyro: [0f32; 3],
+            temp: 0f32,
+            timestamp: u32::MAX,
+        }
+    }
 }
 
 impl DataSample<8> for ImuData {
@@ -150,6 +177,7 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
     let imu_sender = IMU.sender();
     let sd_channel = SD_CHANNEL.sender();
     let mut imu_receiver = unwrap!(IMU.receiver());
+    let mut sd_source = unwrap!(SD_SOURCE.receiver());
 
     loop {
         ticker.next().await;
@@ -178,20 +206,12 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
             let old = imu_receiver.try_get().unwrap_or(new);
 
             imu_sender.send(ImuData::smooth_with_alpha(new, old, SMOOTHING_ALPHA));
-            sd_channel.send(new).await;
+            match sd_source.get().await {
+                crate::sd_card::SDSource::None => {}
+                crate::sd_card::SDSource::IMU => {
+                    sd_channel.send(new).await;
+                }
+            }
         }
     }
 }
-
-// #[embassy_executor::task]
-// pub async fn recording_task() {
-//     let mut imu_receiver = unwrap!(IMU.receiver());
-//     let sd_channel = SD_CHANNEL.sender();
-//     let mut ticker = Ticker::every(Duration::from_hz(60));
-//     loop {
-//         if let Some(data) = imu_receiver.try_get() {
-//             sd_channel.send(data).await;
-//         }
-//         ticker.next().await;
-//     }
-// }

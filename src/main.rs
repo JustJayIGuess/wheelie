@@ -41,8 +41,9 @@ async fn main(spawner: Spawner) {
     // User keys
     let usr_1 = ExtiInput::new(p.PB0, p.EXTI0, Pull::Up, irqs::Irqs);
     let usr_2 = ExtiInput::new(p.PB1, p.EXTI1, Pull::Up, irqs::Irqs);
+    let recording_led = Output::new(p.PB14, Level::High, Speed::Low);
     spawner.spawn(unwrap!(buttons::usr_1_task(usr_1)));
-    spawner.spawn(unwrap!(buttons::usr_2_task(usr_2)));
+    spawner.spawn(unwrap!(buttons::usr_2_task(usr_2, recording_led)));
 
     // SDIO
     if let Some(sd) = sd_card::setup_sd(
@@ -61,7 +62,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(led_strip::led_strip_task(spi)));
 
     // Indicator LED
-    let mut status_led = Output::new(p.PB13, Level::Low, Speed::Low);
+    let mut status_led = Output::new(p.PB13, Level::High, Speed::Low);
     let mut ticker = Ticker::every(Duration::from_secs(1));
     loop {
         status_led.toggle();

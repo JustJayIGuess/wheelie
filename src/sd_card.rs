@@ -8,7 +8,7 @@ use embassy_stm32::{
     },
     time::Hertz,
 };
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, watch::Watch};
 use static_cell::StaticCell;
 
 use crate::{
@@ -16,9 +16,18 @@ use crate::{
     irqs::Irqs,
 };
 
+#[derive(Debug, Clone, Copy)]
+pub enum SDSource {
+    None,
+    IMU,
+}
+
 pub static SD_CHANNEL: Channel<CriticalSectionRawMutex, ImuData, 64> = Channel::new();
 
-const SD_BLOCK_SIZE: u32 = 512;
+/// Onus of management falls on the sources - this is not used in this file.
+pub static SD_SOURCE: Watch<CriticalSectionRawMutex, SDSource, 8> = Watch::new_with(SDSource::None);
+
+pub const SD_BLOCK_SIZE: u32 = 512;
 static SDMMC: StaticCell<Sdmmc> = StaticCell::new();
 static CMD_BLOCK: StaticCell<CmdBlock> = StaticCell::new();
 
@@ -59,9 +68,7 @@ pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
 
     let mut block_idx: u32 = 0;
     loop {
-        let (chunks, _) = data_block
-            .0
-            .as_chunks_mut::<{ ImuData::SERIALISED_BYTES }>();
+        let (chunks, _) = data_block.0.as_chunks_mut::<{ ImuData::SERIALISED_U32S }>();
         for chunk in chunks.iter_mut() {
             let sample = sd_channel.receive().await;
             *chunk = sample.serialise();
