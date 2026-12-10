@@ -1,6 +1,6 @@
 [build]
 target = "thumbv7em-none-eabihf"
 [target.thumbv7em-none-eabihf]
-runner = "probe-rs run --chip STM32F411CE"
+runner = "probe-rs run --no-catch-reset --chip STM32F411CE"
 [env]
 DEFMT_LOG = "debug"
