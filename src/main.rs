@@ -1,10 +1,11 @@
 #![no_std]
 #![no_main]
 
+pub mod buttons;
 pub mod imu;
 pub mod led_strip;
+pub mod sd_card;
 pub mod state;
-pub mod buttons;
 pub mod vbat;
 
 use defmt::unwrap;
@@ -12,13 +13,14 @@ use embassy_executor::Spawner;
 use embassy_stm32::adc::Adc;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Level, Output, Pull, Speed};
-use embassy_stm32::i2c;
 use embassy_stm32::rcc::{
     AHBPrescaler, APBPrescaler, Pll, PllMul, PllPDiv, PllPreDiv, PllQDiv, PllRDiv, PllSource,
     Sysclk,
 };
 use embassy_stm32::{Config, bind_interrupts, dma, interrupt, peripherals};
+use embassy_stm32::{i2c, sdmmc};
 use embassy_time::{Duration, Ticker};
+
 use {defmt_rtt as _, panic_probe as _};
 
 bind_interrupts!(
@@ -33,6 +35,9 @@ bind_interrupts!(
         // usr1
         EXTI0 => exti::InterruptHandler<interrupt::typelevel::EXTI0>;
         EXTI1 => exti::InterruptHandler<interrupt::typelevel::EXTI1>;
+        // sdio
+        SDIO => sdmmc::InterruptHandler<peripherals::SDIO>;
+        DMA2_STREAM6 => dma::InterruptHandler<peripherals::DMA2_CH6>;
 
     }
 );
@@ -80,6 +85,7 @@ async fn main(spawner: Spawner) {
     // IMU
     let imu = imu::setup_imu(p.I2C1, p.PB6, p.PB7, p.DMA1_CH1, p.DMA1_CH0).await;
     spawner.spawn(unwrap!(imu::imu_task(imu)));
+    spawner.spawn(unwrap!(imu::recording_task()));
 
     // Battery Monitor
     let adc = Adc::new(p.ADC1);
@@ -90,6 +96,13 @@ async fn main(spawner: Spawner) {
     let usr_2 = ExtiInput::new(p.PB1, p.EXTI1, Pull::Up, Irqs);
     spawner.spawn(unwrap!(buttons::usr_1_task(usr_1)));
     spawner.spawn(unwrap!(buttons::usr_2_task(usr_2)));
+
+    // SDIO
+    let sd = sd_card::setup_sd(
+        p.SDIO, p.DMA2_CH6, p.PB15, p.PA6, p.PB4, p.PA8, p.PA9, p.PB5,
+    )
+    .await;
+    spawner.spawn(unwrap!(sd_card::sd_task(sd)));
 
     // LED Strip
     let spi = led_strip::setup_spi(p.SPI1, p.PA7, p.DMA2_CH3);

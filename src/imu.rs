@@ -10,11 +10,18 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
 use embassy_time::{Delay, Duration, Ticker, Timer};
 use lsm6dsv::{AccelMode, DataRate, GyroFullScale, GyroMode, I2cInterface, asynch::Lsm6dsv};
 
-use crate::Irqs;
+use crate::{Irqs, sd_card::SD_CHANNEL};
 
 pub static IMU: Watch<CriticalSectionRawMutex, ImuData, 5> = Watch::new();
 
 const SMOOTHING_ALPHA: f32 = 0.2;
+
+/// N is the number of u32's that this data serialises to.
+pub trait DataSample<const N: usize> {
+    const SERIALISED_BYTES: usize = N;
+
+    fn serialise(&self) -> [u32; N];
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ImuData {
@@ -26,6 +33,21 @@ pub struct ImuData {
     pub temp: f32,
     // in ticks
     pub timestamp: u32,
+}
+
+impl DataSample<8> for ImuData {
+    fn serialise(&self) -> [u32; 8] {
+        [
+            self.acc[0].to_bits(),
+            self.acc[1].to_bits(),
+            self.acc[2].to_bits(),
+            self.gyro[0].to_bits(),
+            self.gyro[1].to_bits(),
+            self.gyro[2].to_bits(),
+            self.temp.to_bits(),
+            self.timestamp,
+        ]
+    }
 }
 
 pub trait Smoothing: Sized {
@@ -125,8 +147,9 @@ pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
 #[embassy_executor::task]
 pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>>) {
     let mut ticker = Ticker::every(Duration::from_hz(100));
-    let sender = IMU.sender();
-    let mut receiver = unwrap!(IMU.receiver());
+    let imu_sender = IMU.sender();
+    let mut imu_receiver = unwrap!(IMU.receiver());
+
     loop {
         ticker.next().await;
         if imu.status().await.map_or(false, |s| s.xlda()) {
@@ -153,9 +176,22 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
                 temp,
                 timestamp,
             };
-            let old = receiver.try_get().unwrap_or(new);
+            let old = imu_receiver.try_get().unwrap_or(new);
 
-            sender.send(ImuData::smooth_with_alpha(new, old, SMOOTHING_ALPHA));
+            imu_sender.send(ImuData::smooth_with_alpha(new, old, SMOOTHING_ALPHA));
         }
+    }
+}
+
+#[embassy_executor::task]
+pub async fn recording_task() {
+    let mut imu_receiver = unwrap!(IMU.receiver());
+    let sd_channel = SD_CHANNEL.sender();
+    let mut ticker = Ticker::every(Duration::from_hz(60));
+    loop {
+        if let Some(data) = imu_receiver.try_get() {
+            sd_channel.send(data).await;
+        }
+        ticker.next().await;
     }
 }

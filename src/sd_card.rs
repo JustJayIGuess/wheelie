@@ -1,0 +1,72 @@
+use defmt::{unwrap, warn};
+use embassy_stm32::{
+    Peri,
+    peripherals::{DMA2_CH6, PA6, PA8, PA9, PB4, PB5, PB15, SDIO},
+    sdmmc::{
+        Sdmmc,
+        sd::{self, Card, CmdBlock, DataBlock, StorageDevice},
+    },
+    time::Hertz,
+};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use static_cell::StaticCell;
+
+use crate::{
+    Irqs,
+    imu::{DataSample, ImuData},
+};
+
+pub static SD_CHANNEL: Channel<CriticalSectionRawMutex, ImuData, 64> = Channel::new();
+
+static SDMMC: StaticCell<Sdmmc> = StaticCell::new();
+static CMD_BLOCK: StaticCell<CmdBlock> = StaticCell::new();
+
+pub async fn setup_sd(
+    sdmmc: Peri<'static, SDIO>,
+    dma: Peri<'static, DMA2_CH6>,
+    clk: Peri<'static, PB15>,
+    cmd: Peri<'static, PA6>,
+    d0: Peri<'static, PB4>,
+    d1: Peri<'static, PA8>,
+    d2: Peri<'static, PA9>,
+    d3: Peri<'static, PB5>,
+) -> StorageDevice<'static, 'static, Card> {
+    let sdmmc = SDMMC.init_with(|| {
+        Sdmmc::new_4bit(
+            sdmmc,
+            dma,
+            Irqs,
+            clk,
+            cmd,
+            d0,
+            d1,
+            d2,
+            d3,
+            Default::default(),
+        )
+    });
+    let cmd_block = CMD_BLOCK.init_with(CmdBlock::new);
+    unwrap!(sd::StorageDevice::new_sd_card(sdmmc, cmd_block, Hertz(34_133_333 / 2)).await)
+}
+
+#[embassy_executor::task]
+pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
+    let sd_channel = SD_CHANNEL.receiver();
+    let mut data_block = DataBlock::new();
+
+    let mut block_idx: u32 = 0;
+    loop {
+        let (chunks, _) = data_block
+            .0
+            .as_chunks_mut::<{ ImuData::SERIALISED_BYTES }>();
+        for chunk in chunks.iter_mut() {
+            let sample = sd_channel.receive().await;
+            *chunk = sample.serialise();
+        }
+        if let Err(e) = sd.write_block(block_idx, &data_block).await {
+            warn!("Failed to write SD block {}: {}", block_idx, e);
+        } else {
+            block_idx += 1;
+        }
+    }
+}
