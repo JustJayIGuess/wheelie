@@ -10,11 +10,11 @@ use embassy_stm32::{
     spi::{self, Spi, mode::Master},
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
-use embassy_time::{Duration, Ticker};
+use embassy_time::{Duration, Ticker, Timer};
 use smart_leds::{SmartLedsWriteAsync, colors};
 
 use crate::{
-    imu::IMU,
+    imu::GRAVITY,
     irqs::Irqs,
     led_strip::{
         arithmetic_color::ArithmeticColor,
@@ -25,7 +25,7 @@ use crate::{
 };
 
 const NUM_LEDS: usize = 36;
-const MAX_BRIGHTNESS: u8 = 48;
+const MAX_BRIGHTNESS: u8 = 40;
 const CURRENT_LIMIT: Amps = Amps(0.400);
 
 pub static STRIP_STATE: Watch<CriticalSectionRawMutex, StripState, 8> =
@@ -37,7 +37,7 @@ pub enum StripState {
     ShowBattery,
     White,
     Off,
-    Overcurrent,
+    PowerDown,
 }
 
 pub fn setup_strip(
@@ -47,25 +47,33 @@ pub fn setup_strip(
 ) -> Spi<'static, Async, Master> {
     let mut spi_config = spi::Config::default();
     spi_config.frequency = DRIVER_FREQ;
-    Spi::new_txonly_nosck(peri, mosi, tx_dma, Irqs, spi_config)
+    let spi = Spi::new_txonly_nosck(peri, mosi, tx_dma, Irqs, spi_config);
+    // Pull down spi line when idle
+    embassy_stm32::pac::GPIOA.pupdr().modify(|w| {
+        w.set_pupdr(7, embassy_stm32::pac::gpio::vals::Pupdr::PULL_DOWN);
+    });
+    spi
 }
 
 #[embassy_executor::task]
 pub async fn led_strip_task(spi: Spi<'static, Async, Master>) {
     let mut driver: Ws2812<_, { NUM_LEDS + 1 }> = Ws2812::new(spi);
+    let mut strip = LedStrip::<NUM_LEDS>::new();
+    Timer::after_millis(10).await;
+    unwrap!(driver.write(strip.leds(0u8).1).await);
 
-    let mut imu = unwrap!(IMU.receiver());
+    let mut gravity = unwrap!(GRAVITY.receiver());
     let mut vbat = unwrap!(VBAT.receiver());
-    let mut state = unwrap!(STRIP_STATE.receiver()); // starts with default
+    let mut state = unwrap!(STRIP_STATE.receiver());
 
-    imu.get().await;
+    // Wait until IMU data starts coming in.
+    gravity.get().await;
 
     let mut ticker = Ticker::every(Duration::from_hz(60));
-    let mut strip = LedStrip::<NUM_LEDS>::new();
     loop {
         match state.get().await {
             StripState::Wheel => {
-                let t = imu.get().await.acc[0].abs() * 256f32;
+                let t = gravity.get().await[0].abs() / 4.0;
                 strip.wheel(t, 8.0);
             }
             StripState::ShowBattery => {
@@ -82,7 +90,7 @@ pub async fn led_strip_task(spi: Spi<'static, Async, Master>) {
             StripState::White => {
                 strip.fill(colors::WHITE);
             }
-            StripState::Overcurrent => {
+            StripState::PowerDown => {
                 strip.symmetric_map(|i| {
                     if i % 2 == 0 {
                         colors::RED.scaled(0.3)
@@ -95,13 +103,13 @@ pub async fn led_strip_task(spi: Spi<'static, Async, Master>) {
 
         let (current_draw, leds) = strip.leds(MAX_BRIGHTNESS);
         if current_draw > CURRENT_LIMIT {
-            STRIP_STATE.sender().send(StripState::Overcurrent);
+            STRIP_STATE.sender().send(StripState::PowerDown);
             warn!(
                 "Overcurrent: requested frame drawing current {} (greater than limit {})",
                 current_draw, &CURRENT_LIMIT
             );
         } else {
-            driver.write(leds).await.ok();
+            unwrap!(driver.write(leds).await);
         }
 
         ticker.next().await;

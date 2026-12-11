@@ -25,6 +25,7 @@ embassy-stm32 = { version = "0.6.0", features = [
     "time-driver-any",
     "exti",
     "memory-x",
+    "unstable-pac",
 ] }
 embassy-time = { version = "0.5.1", features = ["defmt-timestamp-uptime"] }
 embassy-futures = "0.1.2"

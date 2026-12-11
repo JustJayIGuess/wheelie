@@ -1,3 +1,8 @@
+mod imu_frame;
+mod smoothing;
+
+pub use imu_frame::ImuFrame;
+
 use defmt::unwrap;
 use embassy_stm32::{
     Peri,
@@ -6,18 +11,41 @@ use embassy_stm32::{
     mode::Async,
     peripherals::{DMA1_CH0, DMA1_CH1, I2C1, PB6, PB7},
 };
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, watch::Watch};
+use embassy_sync::{
+    blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex, signal::Signal, watch::Watch,
+};
 use embassy_time::{Delay, Duration, Instant, Ticker, Timer};
-use lsm6dsv::{AccelMode, DataRate, GyroFullScale, GyroMode, I2cInterface, asynch::Lsm6dsv};
+use lsm6dsv::{
+    AccelFullScale, AccelMode, AsyncInterface, DataRate, FifoMode, FifoSample, FifoTag,
+    GyroFullScale, GyroMode, I2cInterface, Quaternion, SflpDataRate, asynch::Lsm6dsv,
+};
 
 use crate::{
     irqs::Irqs,
-    sd_card::{SD_CHANNEL, SD_SOURCE},
+    sd_card::{DataEntry, SD_CHANNEL, SD_STATE, SDState},
 };
 
-pub static IMU: Watch<CriticalSectionRawMutex, ImuData, 5> = Watch::new();
+// Guaranteed to all be Some(...) unless no data has been read.
+pub static IMU_LATEST: Watch<CriticalSectionRawMutex, ImuFrame, 8> = Watch::new();
 
-const SMOOTHING_ALPHA: f32 = 0.2;
+// For building the current frame progressively. IMU_CURRENT_NOTIFY should be set
+// whenever there is a change to IMU_CURRENT.
+static IMU_CURRENT: Mutex<CriticalSectionRawMutex, ImuFrame> = Mutex::new(ImuFrame::none());
+static IMU_CURRENT_NOTIFY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Normalised quaternion
+pub static GAME_ROTATION: Watch<CriticalSectionRawMutex, Quaternion, 4> = Watch::new();
+
+/// In mgs
+pub static GRAVITY: Watch<CriticalSectionRawMutex, [f32; 3], 4> = Watch::new();
+
+/// Idk what units this is but probably wont need it :/
+pub static GRYO_BIAS: Watch<CriticalSectionRawMutex, [i16; 3], 2> = Watch::new();
+
+// const SMOOTHING_ALPHA: f32 = 0.2;
+
+#[derive(Debug, defmt::Format)]
+pub struct UninitialisedError;
 
 /// Where `N` is the number of `u32`s that this data serialises to.
 pub trait DataSample<const N: usize> {
@@ -25,88 +53,15 @@ pub trait DataSample<const N: usize> {
     const SERIALISED_U32S: usize = N;
 
     /// Serialise the data sample into `N` `u32`s.
-    fn serialise(&self) -> [u32; N];
+    /// Note: The first bit of any serialised data frame *must* be 0.
+    fn serialise(&self) -> Result<[u32; N], UninitialisedError>;
+
+    /// Returns true when the sample is ready to be recorded.
+    fn ready(&self) -> bool;
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ImuData {
-    /// Acceleration, in `g`s
-    pub acc: [f32; 3],
-    /// Angular velocity, in rad/s
-    pub gyro: [f32; 3],
-    /// IMU temp, in degrees C
-    pub temp: f32,
-    /// Milliseconds since startup
-    pub timestamp: u32,
-}
-
-impl ImuData {
-    /// Dummy data point indicating start of recording.
-    pub fn start() -> Self {
-        Self {
-            acc: [0f32; 3],
-            gyro: [0f32; 3],
-            temp: 0f32,
-            timestamp: u32::MAX - 1,
-        }
-    }
-
-    /// Dummy data point indicating end of recording.
-    pub fn end() -> Self {
-        Self {
-            acc: [0f32; 3],
-            gyro: [0f32; 3],
-            temp: 0f32,
-            timestamp: u32::MAX,
-        }
-    }
-}
-
-impl DataSample<8> for ImuData {
-    fn serialise(&self) -> [u32; 8] {
-        [
-            self.acc[0].to_bits(),
-            self.acc[1].to_bits(),
-            self.acc[2].to_bits(),
-            self.gyro[0].to_bits(),
-            self.gyro[1].to_bits(),
-            self.gyro[2].to_bits(),
-            self.temp.to_bits(),
-            self.timestamp,
-        ]
-    }
-}
-
-pub trait Smoothing: Sized {
-    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self;
-}
-
-impl Smoothing for f32 {
-    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self {
-        alpha * new + (1.0 - alpha) * old
-    }
-}
-
-impl Smoothing for [f32; 3] {
-    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self {
-        [
-            f32::smooth_with_alpha(new[0], old[0], alpha),
-            f32::smooth_with_alpha(new[1], old[0], alpha),
-            f32::smooth_with_alpha(new[2], old[0], alpha),
-        ]
-    }
-}
-
-impl Smoothing for ImuData {
-    fn smooth_with_alpha(new: Self, old: Self, alpha: f32) -> Self {
-        Self {
-            acc: <[f32; 3]>::smooth_with_alpha(new.acc, old.acc, alpha),
-            gyro: <[f32; 3]>::smooth_with_alpha(new.gyro, old.gyro, alpha),
-            temp: f32::smooth_with_alpha(new.temp, old.temp, alpha),
-            timestamp: new.timestamp,
-        }
-    }
-}
+type I2cIface = I2cInterface<I2c<'static, Async, Master>>;
+type I2cIfaceError = <I2cIface as AsyncInterface>::Error;
 
 pub async fn setup_imu(
     peri: Peri<'static, I2C1>,
@@ -114,31 +69,102 @@ pub async fn setup_imu(
     mut sda: Peri<'static, PB7>,
     tx: Peri<'static, DMA1_CH1>,
     rx: Peri<'static, DMA1_CH0>,
-) -> Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>> {
+) -> Result<Lsm6dsv<I2cIface>, lsm6dsv::Error<I2cIfaceError>> {
     recover_i2c_bus(scl.reborrow(), sda.reborrow()).await;
-
     let imu_i2c = I2c::new(peri, scl, sda, tx, rx, Irqs, Default::default());
     let mut imu = Lsm6dsv::new(imu_i2c);
-    unwrap!(imu.reset(&mut Delay).await.ok());
-    unwrap!(
-        imu.set_accel_full_scale(lsm6dsv::AccelFullScale::G4)
-            .await
-            .ok()
-    );
-    unwrap!(imu.set_gyro_full_scale(GyroFullScale::Dps500).await.ok());
-    unwrap!(
-        imu.set_accel_mode(DataRate::Hz120, AccelMode::HighPerformance)
-            .await
-            .ok()
-    );
-    unwrap!(
-        imu.set_gyro_mode(DataRate::Hz120, GyroMode::HighPerformance)
-            .await
-            .ok()
-    );
-    imu
+    imu.reset(&mut Delay).await?;
+    imu.set_accel_full_scale(AccelFullScale::G4).await?;
+    imu.set_gyro_full_scale(GyroFullScale::Dps500).await?;
+    imu.set_accel_mode(DataRate::Hz120, AccelMode::HighPerformance)
+        .await?;
+    imu.set_gyro_mode(DataRate::Hz120, GyroMode::HighPerformance)
+        .await?;
+    imu.set_fifo_mode(FifoMode::Continuous).await?;
+    imu.set_sflp(true, SflpDataRate::Hz60).await?;
+    imu.set_embedded_fifo_batching(true, true, true, false)
+        .await?;
+
+    Ok(imu)
 }
 
+#[embassy_executor::task]
+pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>>) {
+    let game_rot_sender = GAME_ROTATION.sender();
+    let gravity_sender = GRAVITY.sender();
+    let gyro_bias_sender = GRYO_BIAS.sender();
+
+    let mut ticker = Ticker::every(Duration::from_hz(100));
+    loop {
+        ticker.next().await;
+        if imu.status().await.is_ok_and(|s| s.xlda()) {
+            if let Ok(acc) = imu.read_acceleration().await.map(|a| a.g()) {
+                let mut frame = IMU_CURRENT.lock().await;
+                frame.acc = Some(acc);
+            }
+            if let Ok(gyro) = imu
+                .read_angular_rate()
+                .await
+                .map(|a| a.radians_per_second())
+            {
+                let mut frame = IMU_CURRENT.lock().await;
+                frame.gyro = Some(gyro);
+            }
+            if let Ok(temp) = imu.read_temperature().await.map(|t| t.celsius()) {
+                let mut frame = IMU_CURRENT.lock().await;
+                frame.temp = Some(temp);
+            };
+        }
+        IMU_CURRENT_NOTIFY.signal(());
+
+        while let Ok(w) = imu.read_fifo_word().await {
+            if matches!(w.tag, FifoTag::Empty) {
+                break;
+            }
+            match w.decode(AccelFullScale::G4, GyroFullScale::Dps500) {
+                FifoSample::GameRotation(q) => {
+                    let mut frame = IMU_CURRENT.lock().await;
+                    frame.game_rotation = Some([q.w, q.x, q.y, q.z]);
+                    game_rot_sender.send(q)
+                }
+                FifoSample::Gravity(g) => {
+                    let mut frame = IMU_CURRENT.lock().await;
+                    frame.gravity = Some(g);
+                    gravity_sender.send(g)
+                }
+                FifoSample::GyroBias(v) => gyro_bias_sender.send(v),
+                _ => {}
+            }
+        }
+        IMU_CURRENT_NOTIFY.signal(());
+    }
+}
+
+#[embassy_executor::task]
+pub async fn imu_comms_task() {
+    let sd_channel = SD_CHANNEL.sender();
+    let mut sd_state = unwrap!(SD_STATE.receiver());
+    let imu_latest = IMU_LATEST.sender();
+
+    loop {
+        IMU_CURRENT_NOTIFY.wait().await;
+        let mut frame = IMU_CURRENT.lock().await;
+
+        if frame.ready() {
+            frame.timestamp = Some(Instant::now().as_millis() as u32);
+            imu_latest.send(frame.clone());
+            match sd_state.get().await {
+                SDState::Recording => {
+                    sd_channel.send(DataEntry::ImuFrame(frame.clone())).await;
+                }
+                _ => {}
+            }
+            frame.reset();
+        }
+    }
+}
+
+/// Kinda vibe coded routine for recovering stuck i2c.
 pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
     let mut scl = Flex::new(scl);
     let mut sda = Flex::new(sda);
@@ -169,49 +195,4 @@ pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
     Timer::after(Duration::from_micros(10)).await;
     sda.set_high();
     Timer::after(Duration::from_micros(10)).await;
-}
-
-#[embassy_executor::task]
-pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>>) {
-    let mut ticker = Ticker::every(Duration::from_hz(100));
-    let imu_sender = IMU.sender();
-    let sd_channel = SD_CHANNEL.sender();
-    let mut imu_receiver = unwrap!(IMU.receiver());
-    let mut sd_source = unwrap!(SD_SOURCE.receiver());
-
-    loop {
-        ticker.next().await;
-        if imu.status().await.map_or(false, |s| s.xlda()) {
-            let Ok(acc) = imu.read_acceleration().await.map(|a| a.g()) else {
-                continue;
-            };
-            let Ok(gyro) = imu
-                .read_angular_rate()
-                .await
-                .map(|a| a.radians_per_second())
-            else {
-                continue;
-            };
-            let Ok(temp) = imu.read_temperature().await.map(|t| t.celsius()) else {
-                continue;
-            };
-            let timestamp = Instant::now().as_millis() as u32;
-
-            let new = ImuData {
-                acc,
-                gyro,
-                temp,
-                timestamp,
-            };
-            let old = imu_receiver.try_get().unwrap_or(new);
-
-            imu_sender.send(ImuData::smooth_with_alpha(new, old, SMOOTHING_ALPHA));
-            match sd_source.get().await {
-                crate::sd_card::SDSource::None => {}
-                crate::sd_card::SDSource::IMU => {
-                    sd_channel.send(new).await;
-                }
-            }
-        }
-    }
 }

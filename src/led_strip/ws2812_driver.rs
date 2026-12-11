@@ -48,8 +48,8 @@ where
             }
         }
 
+        let blank = [0u8; 100];
         self.spi.write(self.encoded.as_flattened()).await?;
-        let blank = [0u8; 140];
         self.spi.write(&blank).await
     }
 }

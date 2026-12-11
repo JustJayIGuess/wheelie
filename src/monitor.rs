@@ -64,7 +64,7 @@ pub async fn monitor_task(
 
         // Turn off the strip if battery is low.
         if vbat < MIN_VOLTAGE {
-            STRIP_STATE.sender().send(StripState::Overcurrent);
+            STRIP_STATE.sender().send(StripState::PowerDown);
             warn!("Turning off LED strip as Vbat dropped below {}.", &MIN_VOLTAGE);
         }
 

@@ -1,7 +1,7 @@
 use crate::{
-    imu::{DataSample, ImuData},
+    imu::{DataSample, ImuFrame},
     led_strip::{STRIP_STATE, StripState},
-    sd_card::{self, SD_CHANNEL, SD_SOURCE, SDSource},
+    sd_card::{self, DataEntry, SD_CHANNEL, SD_STATE, SDState},
 };
 
 use defmt::{info, unwrap};
@@ -40,7 +40,7 @@ pub async fn usr_1_task(pin: ExtiInput<'static, Async>) {
             StripState::ShowBattery => StripState::White,
             StripState::White => StripState::Off,
             StripState::Off => StripState::Wheel,
-            StripState::Overcurrent => StripState::Overcurrent,
+            StripState::PowerDown => StripState::PowerDown,
         });
     }
 }
@@ -50,21 +50,21 @@ pub async fn usr_2_task(pin: ExtiInput<'static, Async>, mut indicator: Output<'s
     let mut debounced = DebouncedButton::new(pin, Duration::from_millis(20));
     loop {
         debounced.wait_for_press().await;
-        let sd_source = unwrap!(SD_SOURCE.try_get());
+        let sd_source = unwrap!(SD_STATE.try_get());
         let sd_channel = SD_CHANNEL.sender();
-        SD_SOURCE.sender().send(match sd_source {
-            SDSource::None => {
+        SD_STATE.sender().send(match sd_source {
+            SDState::Idle => {
                 indicator.set_low(); // active low
-                sd_channel.send(ImuData::start()).await;
-                SDSource::IMU
+                sd_channel.send(DataEntry::StartRecording).await;
+                SDState::Recording
             }
-            SDSource::IMU => {
+            SDState::Recording => {
                 indicator.set_high();
-                // Flush the channel.
-                for _ in 0..(sd_card::SD_BLOCK_SIZE as usize / ImuData::SERIALISED_U32S) {
-                    sd_channel.send(ImuData::end()).await;
+                // Flush the channel so that an SD block is written.
+                for _ in 0..=(sd_card::SD_BLOCK_SIZE as usize / ImuFrame::SERIALISED_U32S) {
+                    sd_channel.send(DataEntry::EndRecording).await;
                 }
-                SDSource::None
+                SDState::Idle
             }
         });
         info!("Button 2 pressed.");

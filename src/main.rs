@@ -8,7 +8,7 @@ pub mod led_strip;
 pub mod monitor;
 pub mod sd_card;
 
-use defmt::{unwrap, warn};
+use defmt::{expect, unwrap, warn};
 use embassy_executor::Spawner;
 use embassy_stm32::Config;
 use embassy_stm32::adc::Adc;
@@ -30,8 +30,12 @@ async fn main(spawner: Spawner) {
     let _pwr_led = Output::new(p.PB12, Level::Low, Speed::Low);
 
     // IMU
-    let imu = imu::setup_imu(p.I2C1, p.PB6, p.PB7, p.DMA1_CH1, p.DMA1_CH0).await;
+    let imu = expect!(
+        imu::setup_imu(p.I2C1, p.PB6, p.PB7, p.DMA1_CH1, p.DMA1_CH0).await,
+        "Unable to connect to IMU!"
+    );
     spawner.spawn(unwrap!(imu::imu_task(imu)));
+    spawner.spawn(unwrap!(imu::imu_comms_task()));
 
     // Battery/Temp Monitor
     let adc = Adc::new(p.ADC1);
