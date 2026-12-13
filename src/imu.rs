@@ -36,13 +36,15 @@ static IMU_CURRENT_NOTIFY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// Normalised quaternion
 pub static GAME_ROTATION: Watch<CriticalSectionRawMutex, Quaternion, 4> = Watch::new();
 
-/// In mgs
+/// In `mg`s
 pub static GRAVITY: Watch<CriticalSectionRawMutex, [f32; 3], 4> = Watch::new();
 
 /// Idk what units this is but probably wont need it :/
 pub static GRYO_BIAS: Watch<CriticalSectionRawMutex, [i16; 3], 2> = Watch::new();
 
-// const SMOOTHING_ALPHA: f32 = 0.2;
+const IMU_ODR: DataRate = DataRate::Hz120;
+const ACCEL_SCALE: AccelFullScale = AccelFullScale::G4;
+const GYRO_SCALE: GyroFullScale = GyroFullScale::Dps500;
 
 #[derive(Debug, defmt::Format)]
 pub struct UninitialisedError;
@@ -74,11 +76,11 @@ pub async fn setup_imu(
     let imu_i2c = I2c::new(peri, scl, sda, tx, rx, Irqs, Default::default());
     let mut imu = Lsm6dsv::new(imu_i2c);
     imu.reset(&mut Delay).await?;
-    imu.set_accel_full_scale(AccelFullScale::G4).await?;
-    imu.set_gyro_full_scale(GyroFullScale::Dps500).await?;
-    imu.set_accel_mode(DataRate::Hz120, AccelMode::HighPerformance)
+    imu.set_accel_full_scale(ACCEL_SCALE).await?;
+    imu.set_gyro_full_scale(GYRO_SCALE).await?;
+    imu.set_accel_mode(IMU_ODR, AccelMode::HighPerformance)
         .await?;
-    imu.set_gyro_mode(DataRate::Hz120, GyroMode::HighPerformance)
+    imu.set_gyro_mode(IMU_ODR, GyroMode::HighPerformance)
         .await?;
     imu.set_fifo_mode(FifoMode::Continuous).await?;
     imu.set_sflp(true, SflpDataRate::Hz60).await?;
@@ -121,7 +123,7 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
             if matches!(w.tag, FifoTag::Empty) {
                 break;
             }
-            match w.decode(AccelFullScale::G4, GyroFullScale::Dps500) {
+            match w.decode(ACCEL_SCALE, GYRO_SCALE) {
                 FifoSample::GameRotation(q) => {
                     let mut frame = IMU_CURRENT.lock().await;
                     frame.game_rotation = Some([q.w, q.x, q.y, q.z]);
@@ -164,7 +166,8 @@ pub async fn imu_comms_task() {
     }
 }
 
-/// Kinda vibe coded routine for recovering stuck i2c.
+/// Kinda vibe coded routine for recovering stuck i2c bc i dont think this is
+/// needed anyway but here it is for fun
 pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
     let mut scl = Flex::new(scl);
     let mut sda = Flex::new(sda);

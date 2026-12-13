@@ -1,10 +1,9 @@
 use crate::{
-    imu::{DataSample, ImuFrame},
     led_strip::{STRIP_STATE, StripState},
-    sd_card::{self, DataEntry, SD_CHANNEL, SD_STATE, SDState},
+    sd_card::{DataEntry, SD_CHANNEL, SD_STATE, SDState},
 };
 
-use defmt::{info, unwrap};
+use defmt::unwrap;
 use embassy_stm32::{exti::ExtiInput, gpio::Output, mode::Async};
 use embassy_time::{Duration, Timer};
 
@@ -59,14 +58,10 @@ pub async fn usr_2_task(pin: ExtiInput<'static, Async>, mut indicator: Output<'s
                 SDState::Recording
             }
             SDState::Recording => {
-                indicator.set_high();
-                // Flush the channel so that an SD block is written.
-                for _ in 0..=(sd_card::SD_BLOCK_SIZE as usize / ImuFrame::SERIALISED_U32S) {
-                    sd_channel.send(DataEntry::EndRecording).await;
-                }
+                indicator.set_high(); // active low
+                sd_channel.send(DataEntry::EndRecording).await;
                 SDState::Idle
             }
         });
-        info!("Button 2 pressed.");
     }
 }

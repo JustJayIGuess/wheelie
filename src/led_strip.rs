@@ -24,8 +24,8 @@ use crate::{
     monitor::VBAT,
 };
 
-const NUM_LEDS: usize = 36;
-const MAX_BRIGHTNESS: u8 = 40;
+const NUM_LEDS: usize = 72;
+const MAX_BRIGHTNESS: u8 = 24;
 const CURRENT_LIMIT: Amps = Amps(0.400);
 
 pub static STRIP_STATE: Watch<CriticalSectionRawMutex, StripState, 8> =
@@ -80,7 +80,7 @@ pub async fn led_strip_task(spi: Spi<'static, Async, Master>) {
                 let voltage_percent = (vbat.get().await - 3.3) / (4.8 - 3.3);
                 strip.slider(
                     voltage_percent,
-                    colors::GREEN.scaled(0.6),
+                    colors::GREEN.scaled(0.8),
                     colors::RED.scaled(0.4),
                 );
             }
@@ -88,14 +88,14 @@ pub async fn led_strip_task(spi: Spi<'static, Async, Master>) {
                 strip.fill(colors::BLACK);
             }
             StripState::White => {
-                strip.fill(colors::WHITE);
+                strip.fill(colors::WHITE.scaled(0.6));
             }
             StripState::PowerDown => {
                 strip.symmetric_map(|i| {
-                    if i % 2 == 0 {
-                        colors::RED.scaled(0.3)
+                    if i % 4 == 0 {
+                        colors::RED.scaled(0.5)
                     } else {
-                        colors::BLACK.scaled(0.3)
+                        colors::BLACK
                     }
                 });
             }

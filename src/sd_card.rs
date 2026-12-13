@@ -86,7 +86,10 @@ pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
             match sample {
                 DataEntry::StartRecording => chunk.fill(u32::MAX),
                 DataEntry::ImuFrame(imu_frame) => *chunk = unwrap!(imu_frame.serialise()),
-                DataEntry::EndRecording => chunk.fill(u32::MAX - 1),
+                DataEntry::EndRecording => {
+                    chunk.fill(u32::MAX - 1);
+                    break;
+                }
             };
         }
 

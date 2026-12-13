@@ -5,8 +5,6 @@ use core::{
 
 use smart_leds::{RGB8, brightness, colors, gamma};
 
-use crate::led_strip::arithmetic_color::ArithmeticColor;
-
 const FULL_CHANNEL_CURRENT: Amps = Amps(0.02);
 
 #[derive(Debug, defmt::Format, Clone, Copy, PartialEq, PartialOrd, Default)]
@@ -96,7 +94,7 @@ impl<const N: usize> LedStrip<N> {
 
     #[allow(dead_code)]
     pub fn wheel(&mut self, offset: f32, scale: f32) {
-        self.symmetric_map(|i| wheel(((scale * i as f32 + offset) % 256.0) as u8).scaled(0.6));
+        self.symmetric_map(|i| wheel(((scale * i as f32 + offset) % 256.0) as u8));
     }
 
     #[allow(dead_code)]
