@@ -1,7 +1,4 @@
-mod imu_frame;
 mod smoothing;
-
-pub use imu_frame::ImuFrame;
 
 use defmt::unwrap;
 use embassy_stm32::{
@@ -19,10 +16,14 @@ use lsm6dsv::{
     AccelFullScale, AccelMode, AsyncInterface, DataRate, FifoMode, FifoSample, FifoTag,
     GyroFullScale, GyroMode, I2cInterface, Quaternion, SflpDataRate, asynch::Lsm6dsv,
 };
+use protocol::{
+    data_entry::DataEntry,
+    imu_frame::{DataFrame, ImuFrame},
+};
 
 use crate::{
     irqs::Irqs,
-    sd_card::{DataEntry, SD_CHANNEL, SD_STATE, SDState},
+    sd_card::{SD_CHANNEL, SD_STATE, SDState},
 };
 
 // Guaranteed to all be Some(...) unless no data has been read.
@@ -46,21 +47,8 @@ const IMU_ODR: DataRate = DataRate::Hz120;
 const ACCEL_SCALE: AccelFullScale = AccelFullScale::G4;
 const GYRO_SCALE: GyroFullScale = GyroFullScale::Dps500;
 
-#[derive(Debug, defmt::Format)]
-pub struct UninitialisedError;
-
-/// Where `N` is the number of `u32`s that this data serialises to.
-pub trait DataSample<const N: usize> {
-    /// Number of `u32`s that this data serialises to.
-    const SERIALISED_U32S: usize = N;
-
-    /// Serialise the data sample into `N` `u32`s.
-    /// Note: The first bit of any serialised data frame *must* be 0.
-    fn serialise(&self) -> Result<[u32; N], UninitialisedError>;
-
-    /// Returns true when the sample is ready to be recorded.
-    fn ready(&self) -> bool;
-}
+// #[derive(Debug, defmt::Format)]
+// pub struct UninitialisedError;
 
 type I2cIface = I2cInterface<I2c<'static, Async, Master>>;
 type I2cIfaceError = <I2cIface as AsyncInterface>::Error;
@@ -126,7 +114,7 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
             match w.decode(ACCEL_SCALE, GYRO_SCALE) {
                 FifoSample::GameRotation(q) => {
                     let mut frame = IMU_CURRENT.lock().await;
-                    frame.game_rotation = Some([q.w, q.x, q.y, q.z]);
+                    frame.game_rotation = Some([q.x, q.y, q.z]);
                     game_rot_sender.send(q)
                 }
                 FifoSample::Gravity(g) => {
@@ -153,7 +141,7 @@ pub async fn imu_comms_task() {
         let mut frame = IMU_CURRENT.lock().await;
 
         if frame.ready() {
-            frame.timestamp = Some(Instant::now().as_millis() as u32);
+            frame.timestamp = Some(Instant::now().as_micros());
             imu_latest.send(frame.clone());
             match sd_state.get().await {
                 SDState::Recording => {

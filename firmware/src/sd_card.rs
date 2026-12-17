@@ -1,32 +1,29 @@
+mod block_writer;
+
 use defmt::{unwrap, warn};
 use embassy_stm32::{
     Peri,
     peripherals::{DMA2_CH6, PA6, PA8, PA9, PB4, PB5, PB15, SDIO},
     sdmmc::{
         Sdmmc,
-        sd::{self, Addressable, Card, CmdBlock, DataBlock, StorageDevice},
+        sd::{self, Card, CmdBlock, StorageDevice},
     },
     time::Hertz,
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, watch::Watch};
+use postcard::to_slice;
+use protocol::data_entry::{DataEntry, MAX_FRAME_BYTES};
 use static_cell::StaticCell;
 
 use crate::{
-    imu::{DataSample, ImuFrame},
     irqs::Irqs,
+    sd_card::block_writer::{BlockedWriter, ToDataBlock},
 };
 
 #[derive(Debug, Clone, Copy)]
 pub enum SDState {
     Idle,
     Recording,
-}
-
-#[derive(Debug, defmt::Format)]
-pub enum DataEntry {
-    StartRecording,
-    ImuFrame(ImuFrame),
-    EndRecording,
 }
 
 pub static SD_CHANNEL: Channel<CriticalSectionRawMutex, DataEntry, 64> = Channel::new();
@@ -70,39 +67,29 @@ pub async fn setup_sd(
 
 #[embassy_executor::task]
 pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
+    let mut buf = [0u8; MAX_FRAME_BYTES];
     let sd_channel = SD_CHANNEL.receiver();
-    let mut data_block = DataBlock::new();
+    let mut data_writer = BlockedWriter::new();
 
     let mut block_idx: u32 = 0;
     loop {
-        // Collect frames
-        let (chunks, _) = data_block
-            .0
-            .as_chunks_mut::<{ ImuFrame::SERIALISED_U32S }>();
-
-        for chunk in chunks.iter_mut() {
-            let sample = sd_channel.receive().await;
-            chunk.fill(u32::MAX);
-            match sample {
-                DataEntry::StartRecording => chunk.fill(u32::MAX),
-                DataEntry::ImuFrame(imu_frame) => *chunk = unwrap!(imu_frame.serialise()),
-                DataEntry::EndRecording => {
-                    chunk.fill(u32::MAX - 1);
-                    break;
+        let entry = sd_channel.receive().await;
+        let mut data: &[u8] = unwrap!(to_slice(&entry, &mut buf).ok());
+        while let Some(block) = data_writer.push(&mut data) {
+            if let Err(e) = sd.write_block(block_idx, &block.to_data_block()).await {
+                warn!("Failed to write SD block {}: {}", block_idx, e);
+            } else {
+                block_idx += 1;
+            }
+        }
+        if entry.is_end_header() {
+            if let Some(block) = data_writer.finish() {
+                if let Err(e) = sd.write_block(block_idx, &block.to_data_block()).await {
+                    warn!("Failed to write SD block {}: {}", block_idx, e);
+                } else {
+                    block_idx += 1;
                 }
-            };
-        }
-
-        // Write to SD
-        if let Err(e) = sd.write_block(block_idx, &data_block).await {
-            warn!("Failed to write SD block {}: {}", block_idx, e);
-        } else {
-            block_idx += 1;
-        }
-
-        if (block_idx * SD_BLOCK_SIZE) as u64 > sd.card().size() {
-            warn!("SD Card OOM, halting writing task.");
-            return;
+            }
         }
     }
 }

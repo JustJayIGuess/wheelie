@@ -1,11 +1,12 @@
 use crate::{
     led_strip::{STRIP_STATE, StripState},
-    sd_card::{DataEntry, SD_CHANNEL, SD_STATE, SDState},
+    sd_card::{SD_CHANNEL, SD_STATE, SDState},
 };
 
 use defmt::unwrap;
 use embassy_stm32::{exti::ExtiInput, gpio::Output, mode::Async};
 use embassy_time::{Duration, Timer};
+use protocol::data_entry::DataEntry;
 
 pub struct DebouncedButton<'a> {
     pin: ExtiInput<'a, Async>,

@@ -1,5 +1,8 @@
-/target
+firmware/target
+protocol/target
+bindgen-cli/target
 *.ipynb
 .vscode
 .venv
 *.gif
+/bindgen
