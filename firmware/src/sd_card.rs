@@ -1,4 +1,8 @@
-mod block_writer;
+//! Communicating with and storing data to the SD card.
+//! A channel is exposed to send data to be stored, and the state of the SD card
+//! is exposed to be controlled by data sources.
+
+pub mod block_writer;
 
 use defmt::{unwrap, warn};
 use embassy_stm32::{
@@ -20,21 +24,28 @@ use crate::{
     sd_card::block_writer::{BlockedWriter, ToDataBlock},
 };
 
+/// The state of the SD card, i.e., what it is currently recording.
 #[derive(Debug, Clone, Copy)]
 pub enum SDState {
+    /// Not recording anything.
     Idle,
+    /// Recording IMU data.
     Recording,
 }
 
+/// Send data to this channel to have it stored on the SD card.
 pub static SD_CHANNEL: Channel<CriticalSectionRawMutex, DataEntry, 64> = Channel::new();
 
 /// Onus of management falls on the sources - this is not used in this file.
 pub static SD_STATE: Watch<CriticalSectionRawMutex, SDState, 8> = Watch::new_with(SDState::Idle);
 
-pub const SD_BLOCK_SIZE: u32 = 512;
+/// The size of an SD card block
+pub const SD_BLOCK_SIZE: usize = 512;
+
 static SDMMC: StaticCell<Sdmmc> = StaticCell::new();
 static CMD_BLOCK: StaticCell<CmdBlock> = StaticCell::new();
 
+/// Set up the SD card peripheral.
 pub async fn setup_sd(
     sdmmc: Peri<'static, SDIO>,
     dma: Peri<'static, DMA2_CH6>,
@@ -65,6 +76,7 @@ pub async fn setup_sd(
         .ok()
 }
 
+/// Task that continuously stores data sent to [`SD_CHANNEL`] on the SD card.
 #[embassy_executor::task]
 pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
     let mut buf = [0u8; MAX_FRAME_BYTES];
@@ -94,7 +106,7 @@ pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
     }
 }
 
-/// Just consume channel values as there is no SD card.
+/// Task that just consumes [`SD_CHANNEL`] values as there is no SD card.
 #[embassy_executor::task]
 pub async fn sd_dummy_task() {
     let sd_channel = SD_CHANNEL.receiver();

@@ -1,3 +1,7 @@
+//! Manage monitoring peripherals, i.e., MCU temperature sensor, battery voltage.
+//! [`VBAT`] and [`STM32_TEMP`] are exposed and give latest readings of their
+//! respective measurements.
+
 use defmt::{info, warn};
 use embassy_stm32::{
     Peri,
@@ -9,7 +13,9 @@ use embassy_time::{Duration, Ticker, Timer};
 
 use crate::led_strip::{STRIP_STATE, StripState};
 
+/// The latest voltage reading of the battery, in Volts.
 pub static VBAT: Watch<CriticalSectionRawMutex, f32, 4> = Watch::new();
+/// The latest temperature reading of the MCU, in degrees Celsius.
 pub static STM32_TEMP: Watch<CriticalSectionRawMutex, f32, 4> = Watch::new();
 
 const VREFINT_CAL: *const u16 = 0x1FFF_7A2A as *const u16;
@@ -18,6 +24,7 @@ const TS_CAL2: *const u16 = 0x1FFF_7A2E as *const u16; // 110 °C
 const SAMPLES: usize = 16;
 const MIN_VOLTAGE: f32 = 3.3;
 
+/// Task that continuously monitors the state of the board and battery (temp and supply voltage).
 #[embassy_executor::task]
 pub async fn monitor_task(
     mut adc: Adc<'static, ADC1>,
@@ -65,7 +72,10 @@ pub async fn monitor_task(
         // Turn off the strip if battery is low.
         if vbat < MIN_VOLTAGE {
             STRIP_STATE.sender().send(StripState::PowerDown);
-            warn!("Turning off LED strip as Vbat dropped below {}.", &MIN_VOLTAGE);
+            warn!(
+                "Turning off LED strip as Vbat dropped below {}.",
+                &MIN_VOLTAGE
+            );
         }
 
         ticker.next().await;

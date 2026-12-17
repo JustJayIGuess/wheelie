@@ -1,3 +1,5 @@
+//! A driver for the physical WS2812 LED strip.
+
 use embassy_stm32::time::Hertz;
 use embedded_hal::spi::ErrorType;
 use embedded_hal_async::spi::SpiBus;
@@ -7,7 +9,11 @@ use smart_leds::{RGB8, SmartLedsWriteAsync};
 pub const DRIVER_FREQ: Hertz = Hertz(3_200_000);
 const PATTERNS: [u8; 4] = [0b1000_1000, 0b1000_1110, 0b1110_1000, 0b1110_1110];
 
-/// N = NUM_LEDS + 1 (need extra for padding!)
+/// The WS2812 driver, using an SPI tx-only bus.
+/// 
+/// # Important Note:
+/// `N = NUM_LEDS + 1`, as the array stored internally must have an extra space
+/// to put zeroes so the SPI peripheral can warm up before writing LED data.
 pub struct Ws2812<SPI: SpiBus<u8>, const N: usize> {
     spi: SPI,
     encoded: [[u8; 12]; N],
@@ -15,7 +21,6 @@ pub struct Ws2812<SPI: SpiBus<u8>, const N: usize> {
 
 impl<SPI: SpiBus<u8>, const N: usize> Ws2812<SPI, N> {
     /// Create a new WS2812 driver, with the given SPI bus
-    /// Colors default to RGB order
     pub fn new(spi: SPI) -> Self {
         Self {
             spi,

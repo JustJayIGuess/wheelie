@@ -1,5 +1,8 @@
+//! Program start. Configures the clock and starts tasks for each component
+
 #![no_std]
 #![no_main]
+#![deny(missing_docs)]
 
 pub mod buttons;
 pub mod imu;
@@ -81,6 +84,7 @@ async fn main(spawner: Spawner) {
     }
 }
 
+/// Configure the clock to allow SPI1 to run at 3.2MHz for WS2812 communication.
 fn clock_config() -> Config {
     let mut config = Config::default();
 

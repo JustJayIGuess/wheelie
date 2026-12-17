@@ -1,4 +1,7 @@
-mod smoothing;
+//! Communicating with IMU and keeping up-to-date IMU data.
+//! Exposes [`IMU_LATEST`] containing the latest IMU data frame, as well as
+//! [`GAME_ROTATION`], [`GRAVITY`] and [`GYRO_BIAS`] as edge-computed by the
+//! lsm6dsv sensor fusion algorithm.
 
 use defmt::unwrap;
 use embassy_stm32::{
@@ -26,33 +29,31 @@ use crate::{
     sd_card::{SD_CHANNEL, SD_STATE, SDState},
 };
 
-// Guaranteed to all be Some(...) unless no data has been read.
+/// Guaranteed to all be [`Some`] unless no data has been read.
 pub static IMU_LATEST: Watch<CriticalSectionRawMutex, ImuFrame, 8> = Watch::new();
 
-// For building the current frame progressively. IMU_CURRENT_NOTIFY should be set
-// whenever there is a change to IMU_CURRENT.
+/// For building the current frame progressively. [`IMU_CURRENT_NOTIFY`] should be set
+/// whenever there is a change to [`IMU_CURRENT`].
 static IMU_CURRENT: Mutex<CriticalSectionRawMutex, ImuFrame> = Mutex::new(ImuFrame::none());
 static IMU_CURRENT_NOTIFY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Normalised quaternion
+/// Normalised quaternion, computed by sensor fusion on the IMU.
 pub static GAME_ROTATION: Watch<CriticalSectionRawMutex, Quaternion, 4> = Watch::new();
 
-/// In `mg`s
+/// In `mg`s, computed by sensor fusion on the IMU
 pub static GRAVITY: Watch<CriticalSectionRawMutex, [f32; 3], 4> = Watch::new();
 
 /// Idk what units this is but probably wont need it :/
-pub static GRYO_BIAS: Watch<CriticalSectionRawMutex, [i16; 3], 2> = Watch::new();
+pub static GYRO_BIAS: Watch<CriticalSectionRawMutex, [i16; 3], 2> = Watch::new();
 
 const IMU_ODR: DataRate = DataRate::Hz120;
 const ACCEL_SCALE: AccelFullScale = AccelFullScale::G4;
 const GYRO_SCALE: GyroFullScale = GyroFullScale::Dps500;
 
-// #[derive(Debug, defmt::Format)]
-// pub struct UninitialisedError;
-
 type I2cIface = I2cInterface<I2c<'static, Async, Master>>;
 type I2cIfaceError = <I2cIface as AsyncInterface>::Error;
 
+/// Set up the IMU peripheral.
 pub async fn setup_imu(
     peri: Peri<'static, I2C1>,
     mut scl: Peri<'static, PB6>,
@@ -78,11 +79,12 @@ pub async fn setup_imu(
     Ok(imu)
 }
 
+/// Task that continuously reads from the IMU.
 #[embassy_executor::task]
 pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>>) {
     let game_rot_sender = GAME_ROTATION.sender();
     let gravity_sender = GRAVITY.sender();
-    let gyro_bias_sender = GRYO_BIAS.sender();
+    let gyro_bias_sender = GYRO_BIAS.sender();
 
     let mut ticker = Ticker::every(Duration::from_hz(100));
     loop {
@@ -130,6 +132,8 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
     }
 }
 
+/// Task that continuously dispatches IMU data to the SD card when a full [`DataEntry::ImuFrame`]
+/// is complete.
 #[embassy_executor::task]
 pub async fn imu_comms_task() {
     let sd_channel = SD_CHANNEL.sender();
@@ -154,8 +158,8 @@ pub async fn imu_comms_task() {
     }
 }
 
-/// Kinda vibe coded routine for recovering stuck i2c bc i dont think this is
-/// needed anyway but here it is for fun
+/// Kinda vibe-coded function to recover a stuck i2c bus. Here just in case it helps,
+/// but possibly unnecessary.
 pub async fn recover_i2c_bus(scl: Peri<'_, impl Pin>, sda: Peri<'_, impl Pin>) {
     let mut scl = Flex::new(scl);
     let mut sda = Flex::new(sda);

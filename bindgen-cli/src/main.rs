@@ -1,3 +1,8 @@
+//! Generate a python package binding for deserializing SD card data to
+//! dataclasses.
+
+#![deny(missing_docs)]
+
 use std::path::Path;
 
 use postcard_bindgen::{

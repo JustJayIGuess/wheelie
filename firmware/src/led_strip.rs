@@ -1,6 +1,8 @@
-mod arithmetic_color;
-mod strips;
-mod ws2812_driver;
+//! Functionality relating to the WS2812 LED strip.
+
+pub mod arithmetic_color;
+pub mod strips;
+pub mod ws2812_driver;
 
 use defmt::{unwrap, warn};
 use embassy_stm32::{
@@ -28,18 +30,27 @@ const NUM_LEDS: usize = 72;
 const MAX_BRIGHTNESS: u8 = 24;
 const CURRENT_LIMIT: Amps = Amps(0.400);
 
+/// The current state of the LED strip, i.e., what its displaying at the moment.
 pub static STRIP_STATE: Watch<CriticalSectionRawMutex, StripState, 8> =
     Watch::new_with(StripState::Wheel);
 
+/// The possible states of the LED strip.
 #[derive(Debug, Clone, Copy)]
 pub enum StripState {
+    /// Display a rainbow wheel controlled by the X rotation of the board.
     Wheel,
+    /// Display the battery voltage.
     ShowBattery,
+    /// Display all white.
     White,
+    /// Turn all LEDs off.
     Off,
+    /// Display the dim low-power pattern to indicate that the firmware intervened to
+    /// prevent damage to the power supply.
     PowerDown,
 }
 
+/// Set up the WS2812 spi communication peripheral
 pub fn setup_strip(
     peri: Peri<'static, SPI1>,
     mosi: Peri<'static, PA7>,
@@ -55,6 +66,7 @@ pub fn setup_strip(
     spi
 }
 
+/// Task that continuously controls the LED strip to match the current [`STRIP_STATE`].
 #[embassy_executor::task]
 pub async fn led_strip_task(spi: Spi<'static, Async, Master>) {
     let mut driver: Ws2812<_, { NUM_LEDS + 1 }> = Ws2812::new(spi);

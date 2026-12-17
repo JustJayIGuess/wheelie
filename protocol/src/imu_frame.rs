@@ -1,3 +1,5 @@
+//! Functionality relating to IMU data entries.
+
 use postcard_bindgen::PostcardBindings;
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +9,10 @@ pub trait DataFrame<const N: usize> {
     fn ready(&self) -> bool;
 }
 
+/// A frame of data collected from the IMU.
+///
+/// Each parameter may be [`None`], indicating that that piece of data
+/// has not been collected yet, or [`Some`] with the data contained.
 #[derive(Debug, Clone, Copy, defmt::Format, Default, Serialize, Deserialize, PostcardBindings)]
 pub struct ImuFrame {
     /// Acceleration, in `g`s
@@ -24,6 +30,7 @@ pub struct ImuFrame {
 }
 
 impl ImuFrame {
+    /// Return a frame with no parameters yet measured.
     pub const fn none() -> Self {
         Self {
             acc: None,
@@ -35,6 +42,8 @@ impl ImuFrame {
         }
     }
 
+    /// Mark all parameters as [`None`], indicating that they haven't
+    /// been measured yet.
     pub fn reset(&mut self) {
         self.acc = None;
         self.gyro = None;
@@ -44,26 +53,6 @@ impl ImuFrame {
         self.timestamp = None;
     }
 }
-
-// impl Serialisable<12> for [f32; 3] {
-//     fn serialise(&self) -> [u8; 12] {
-//         let mut buf = [0u8; 12];
-//         for (chunk, data) in buf.chunks_exact_mut(4).zip(self) {
-//             chunk.copy_from_slice(&data.to_le_bytes());
-//         }
-//         buf
-//     }
-// }
-
-// impl Serialisable<16> for [f32; 4] {
-//     fn serialise(&self) -> [u8; 16] {
-//         let mut buf = [0u8; 16];
-//         for (chunk, data) in buf.chunks_exact_mut(4).zip(self) {
-//             chunk.copy_from_slice(&data.to_le_bytes());
-//         }
-//         buf
-//     }
-// }
 
 impl DataFrame<64> for ImuFrame {
     fn ready(&self) -> bool {
@@ -75,6 +64,8 @@ impl DataFrame<64> for ImuFrame {
                 game_rotation: Some(_),
                 gravity: Some(_),
                 temp: Some(_),
+                // The timestamp is filled right before the frame is written
+                // to the SD card.
                 timestamp: _
             }
         )
