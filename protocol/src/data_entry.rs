@@ -28,9 +28,6 @@ impl DataEntry {
     /// to the SD immediately in case power is lost before
     /// the SD card block is written.
     pub fn is_end_header(&self) -> bool {
-        match self {
-            DataEntry::EndRecording => true,
-            _ => false,
-        }
+        matches!(self, DataEntry::EndRecording)
     }
 }
