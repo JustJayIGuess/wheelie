@@ -1,7 +1,6 @@
 //! Implementation of a writer that takes in data of varying sizes and returns the data
 //! in blocks of 512 bytes, to be written to the SD card.
 
-
 use defmt::info;
 use embassy_stm32::sdmmc::sd::DataBlock;
 
@@ -12,6 +11,12 @@ use crate::sd_card::SD_BLOCK_SIZE;
 pub struct BlockedWriter {
     buffer: [u8; SD_BLOCK_SIZE],
     len: usize,
+}
+
+impl Default for BlockedWriter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BlockedWriter {

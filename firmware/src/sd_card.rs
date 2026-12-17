@@ -9,7 +9,7 @@ use embassy_stm32::{
     Peri,
     peripherals::{DMA2_CH6, PA6, PA8, PA9, PB4, PB5, PB15, SDIO},
     sdmmc::{
-        Sdmmc,
+        self, Sdmmc,
         sd::{self, Card, CmdBlock, StorageDevice},
     },
     time::Hertz,
@@ -67,7 +67,7 @@ pub async fn setup_sd(
             d1,
             d2,
             d3,
-            Default::default(),
+            sdmmc::Config::default(),
         )
     });
     let cmd_block = CMD_BLOCK.init_with(CmdBlock::new);
@@ -94,13 +94,13 @@ pub async fn sd_task(mut sd: StorageDevice<'static, 'static, Card>) {
                 block_idx += 1;
             }
         }
-        if entry.is_end_header() {
-            if let Some(block) = data_writer.finish() {
-                if let Err(e) = sd.write_block(block_idx, &block.to_data_block()).await {
-                    warn!("Failed to write SD block {}: {}", block_idx, e);
-                } else {
-                    block_idx += 1;
-                }
+        if entry.is_end_header()
+            && let Some(block) = data_writer.finish()
+        {
+            if let Err(e) = sd.write_block(block_idx, &block.to_data_block()).await {
+                warn!("Failed to write SD block {}: {}", block_idx, e);
+            } else {
+                block_idx += 1;
             }
         }
     }

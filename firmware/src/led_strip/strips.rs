@@ -18,8 +18,14 @@ pub struct LedStrip<const N: usize> {
     leds: [RGB8; N],
 }
 
+impl<const N: usize> Default for LedStrip<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const N: usize> LedStrip<N> {
-    const _ASSERT_EVEN: () = core::assert!(N % 2 == 0, "N must be an even number");
+    const _ASSERT_EVEN: () = core::assert!(N.is_multiple_of(2), "N must be an even number");
 
     /// Create a new LED strip
     pub fn new() -> Self {
@@ -97,12 +103,12 @@ impl<const N: usize> LedStrip<N> {
         self.leds.iter_mut()
     }
 
-    /// Render this LED strip into data to be written to the [ws2812_driver][`crate::led_strip::ws2812_driver`].
+    /// Render this LED strip into data to be written to the [`ws2812_driver`][`crate::led_strip::ws2812_driver`].
     #[allow(dead_code)]
     pub fn leds(&self, max_brightness: u8) -> (Amps, impl Iterator<Item = RGB8>) {
         let make_leds = || brightness(gamma(self.iter().copied()), max_brightness);
         let current_draw = make_leds().fold(0f32, |acc, led| {
-            acc + led.r as f32 + led.g as f32 + led.b as f32
+            acc + f32::from(led.r) + f32::from(led.g) + f32::from(led.b)
         }) * FULL_CHANNEL_CURRENT.0
             / 255.0;
         (Amps(current_draw), make_leds())

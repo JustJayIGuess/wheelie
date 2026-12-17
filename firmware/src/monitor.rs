@@ -38,9 +38,9 @@ pub async fn monitor_task(
 
     let (vref_cal, ts_cal1, ts_cal2) = unsafe {
         (
-            VREFINT_CAL.read_volatile() as f32,
-            TS_CAL1.read_volatile() as f32,
-            TS_CAL2.read_volatile() as f32,
+            f32::from(VREFINT_CAL.read_volatile()),
+            f32::from(TS_CAL1.read_volatile()),
+            f32::from(TS_CAL2.read_volatile()),
         )
     };
 
@@ -51,9 +51,21 @@ pub async fn monitor_task(
         // Collect samples
         let (mut vref_sum, mut temp_sum, mut vbat_sum) = (0u32, 0u32, 0u32);
         for _ in 0..SAMPLES {
-            vref_sum += Adc::blocking_read(&mut adc, &mut vref_ch, SampleTime::CYCLES480) as u32;
-            temp_sum += Adc::blocking_read(&mut adc, &mut temp_ch, SampleTime::CYCLES480) as u32;
-            vbat_sum += Adc::blocking_read(&mut adc, &mut vbat_ch, SampleTime::CYCLES480) as u32;
+            vref_sum += u32::from(Adc::blocking_read(
+                &mut adc,
+                &mut vref_ch,
+                SampleTime::CYCLES480,
+            ));
+            temp_sum += u32::from(Adc::blocking_read(
+                &mut adc,
+                &mut temp_ch,
+                SampleTime::CYCLES480,
+            ));
+            vbat_sum += u32::from(Adc::blocking_read(
+                &mut adc,
+                &mut vbat_ch,
+                SampleTime::CYCLES480,
+            ));
         }
         let vref_raw = vref_sum as f32 / SAMPLES as f32;
         let temp_raw = temp_sum as f32 / SAMPLES as f32;

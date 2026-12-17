@@ -7,7 +7,7 @@ use defmt::unwrap;
 use embassy_stm32::{
     Peri,
     gpio::{Flex, Pin, Pull, Speed},
-    i2c::{I2c, Master},
+    i2c::{self, I2c, Master},
     mode::Async,
     peripherals::{DMA1_CH0, DMA1_CH1, I2C1, PB6, PB7},
 };
@@ -54,6 +54,9 @@ type I2cIface = I2cInterface<I2c<'static, Async, Master>>;
 type I2cIfaceError = <I2cIface as AsyncInterface>::Error;
 
 /// Set up the IMU peripheral.
+///
+/// # Errors
+/// Returns an [`I2cIface::Error`][`I2cIfaceError`] if communication with the IMU fails.
 pub async fn setup_imu(
     peri: Peri<'static, I2C1>,
     mut scl: Peri<'static, PB6>,
@@ -62,7 +65,7 @@ pub async fn setup_imu(
     rx: Peri<'static, DMA1_CH0>,
 ) -> Result<Lsm6dsv<I2cIface>, lsm6dsv::Error<I2cIfaceError>> {
     recover_i2c_bus(scl.reborrow(), sda.reborrow()).await;
-    let imu_i2c = I2c::new(peri, scl, sda, tx, rx, Irqs, Default::default());
+    let imu_i2c = I2c::new(peri, scl, sda, tx, rx, Irqs, i2c::Config::default());
     let mut imu = Lsm6dsv::new(imu_i2c);
     imu.reset(&mut Delay).await?;
     imu.set_accel_full_scale(ACCEL_SCALE).await?;
@@ -105,7 +108,7 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
             if let Ok(temp) = imu.read_temperature().await.map(|t| t.celsius()) {
                 let mut frame = IMU_CURRENT.lock().await;
                 frame.temp = Some(temp);
-            };
+            }
         }
         IMU_CURRENT_NOTIFY.signal(());
 
@@ -117,12 +120,12 @@ pub async fn imu_task(mut imu: Lsm6dsv<I2cInterface<I2c<'static, Async, Master>>
                 FifoSample::GameRotation(q) => {
                     let mut frame = IMU_CURRENT.lock().await;
                     frame.game_rotation = Some([q.x, q.y, q.z]);
-                    game_rot_sender.send(q)
+                    game_rot_sender.send(q);
                 }
                 FifoSample::Gravity(g) => {
                     let mut frame = IMU_CURRENT.lock().await;
                     frame.gravity = Some(g);
-                    gravity_sender.send(g)
+                    gravity_sender.send(g);
                 }
                 FifoSample::GyroBias(v) => gyro_bias_sender.send(v),
                 _ => {}
@@ -146,12 +149,9 @@ pub async fn imu_comms_task() {
 
         if frame.ready() {
             frame.timestamp = Some(Instant::now().as_micros());
-            imu_latest.send(frame.clone());
-            match sd_state.get().await {
-                SDState::Recording => {
-                    sd_channel.send(DataEntry::ImuFrame(frame.clone())).await;
-                }
-                _ => {}
+            imu_latest.send(*frame);
+            if matches!(sd_state.get().await, SDState::Recording) {
+                sd_channel.send(DataEntry::ImuFrame(*frame)).await;
             }
             frame.reset();
         }

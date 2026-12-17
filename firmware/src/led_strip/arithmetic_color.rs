@@ -13,9 +13,9 @@ impl ArithmeticColor for RGB8 {
     fn scaled(self, c: f32) -> Self {
         assert!(c >= 0f32, "Color cannot be scaled by negative constant.");
         Self {
-            r: (self.r as f32 * c) as u8,
-            g: (self.g as f32 * c) as u8,
-            b: (self.b as f32 * c) as u8,
+            r: (f32::from(self.r) * c) as u8,
+            g: (f32::from(self.g) * c) as u8,
+            b: (f32::from(self.b) * c) as u8,
         }
     }
 }
