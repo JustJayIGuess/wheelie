@@ -1,0 +1,20 @@
+[project]
+name = "learn"
+version = "0.1.0"
+description = "Interactive tool for learning skating gestures."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.3.3",
+    "plotly>=7.2.0",
+    "streamlit>=1.65.0",
+    "wheelie-serde",
+]
+
+[tool.uv.sources]
+wheelie-serde = { path = "../bindgen/wheelie_serde", editable = true }
+
+[dependency-groups]
+dev = [
+    "tomli>=2.5.0",
+]

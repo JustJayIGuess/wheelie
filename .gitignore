@@ -6,3 +6,5 @@ bindgen-cli/target
 .venv
 *.gif
 /bindgen
+__pycache__
+uv.lock
